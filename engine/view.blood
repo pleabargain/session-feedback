@@ -1,0 +1,120 @@
+namespace session
+
+@derive(std.Json)
+pub struct PostView {
+    pub id: u64
+    pub text: str
+    pub by: str
+    pub lock: str
+    pub room: u64
+    pub stage: u64
+    pub votes: u64
+    pub reply: str
+    pub voted: bool
+}
+
+@derive(std.Json)
+pub struct PromptView {
+    pub id: u64
+    pub question: str
+    pub options: Vec<str>
+    pub open: bool
+    pub shared: bool
+    pub count: u64
+    pub answered: bool
+    /// Whether `tally` and `texts` are filled in for this person.
+    pub shown: bool
+    pub tally: Vec<u64>
+    pub texts: Vec<Answer>
+}
+
+@derive(std.Json)
+pub struct GroupView { pub name: str, pub people: u64 }
+
+@derive(std.Json)
+pub struct View {
+    pub who: u64
+    pub name: str
+    pub title: str
+    pub group: u64
+    pub groups: Vec<GroupView>
+    pub people: u64
+    pub stage: u64
+    pub ended: bool
+    pub min_shown: u64
+    pub direct_rev: u64
+    pub posts: Vec<PostView>
+    pub prompts: Vec<PromptView>
+    /// Posts inside group rooms: a count only, never their content.
+    pub group_posts: u64
+    pub suggest: str
+    pub suggest_options: Vec<str>
+}
+
+priv fn show_post(p: Post, voted: bool) -> PostView {
+    PostView {
+        id: p.id, text: p.text.clone(), by: p.by.clone(), lock: p.lock.clone(), room: p.room
+        stage: p.stage, votes: p.votes, reply: p.reply.clone(), voted
+    }
+}
+
+/// Posts to the instructor whose locks the caller can name. It does not say
+/// who is asking, and nothing about the request is stored.
+pub fn mine(s: State, locks: Vec<str>) -> Vec<PostView> {
+    let out: Vec<PostView> = []
+    for p in s.posts {
+        if p.room == TO_INSTRUCTOR && locks.contains(p.lock) { out.push(show_post(p, false)) }
+    }
+    out
+}
+
+/// Builds everything one person is allowed to see. Anything withheld is absent
+/// from the result, not merely hidden by the page.
+pub fn view(s: State, who: u64) -> View {
+    let seated = who > 0 && who <= s.seats.len()
+    let groups: Vec<GroupView> = []
+    for g in s.groups { groups.push(GroupView { name: g.clone(), people: 0 }) }
+    let people: u64 = 0
+    for p in s.seats {
+        if !p.gone {
+            people += 1
+            if p.group < groups.len() { groups[p.group].people += 1 }
+        }
+    }
+    let posts: Vec<PostView> = []
+    let inside: u64 = 0
+    for p in s.posts {
+        if p.room == TO_GROUP { inside += 1 }
+        if can_see(s, p, who) { posts.push(show_post(p, seated && s.seats[who - 1].votes.contains(p.id))) }
+    }
+    let prompts: Vec<PromptView> = []
+    for p in s.prompts {
+        let shown = p.answers.len() >= MIN_SHOWN && (who == 0 || p.shared)
+        let tally: Vec<u64> = []
+        let texts: Vec<Answer> = []
+        if shown {
+            for o in 0..p.options.len() {
+                let n: u64 = 0
+                for a in p.answers {
+                    if a.choice == o { n += 1 }
+                }
+                tally.push(n)
+            }
+            if p.options.is_empty() { texts = p.answers.clone() }
+        }
+        prompts.push(PromptView {
+            id: p.id, question: p.question.clone(), options: p.options.clone(), open: p.open
+            shared: p.shared, count: p.answers.len(), shown, tally: move tally, texts: move texts
+            answered: seated && s.seats[who - 1].answered.contains(p.id)
+        })
+    }
+    let next = suggested(s.stage)
+    View {
+        who, title: s.title.clone(), stage: s.stage, ended: s.ended, min_shown: MIN_SHOWN
+        name: if seated { s.seats[who - 1].name.clone() } else { "" }
+        group: if seated { s.seats[who - 1].group } else { 0 }
+        groups: move groups, people, direct_rev: s.direct_rev, posts: move posts, prompts: move prompts
+        group_posts: if who == 0 { inside } else { 0 }
+        suggest: next.0.clone(), suggest_options: next.1.clone()
+    }
+}

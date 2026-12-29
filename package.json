@@ -1,0 +1,22 @@
+{
+  "name": "session-feedback",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "wrangler types --env-file .dev.vars.example && tsc --noEmit",
+    "test": "node --test test/*.test.mjs",
+    "engine:test": "cd engine && blood test",
+    "engine:build": "cd engine && blood build session --target wasm32-unknown-unknown --emit cdylib -o ../src/session.wasm"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.177.0"
+  }
+}

@@ -1,0 +1,71 @@
+namespace session
+
+priv fn put(json: str, mut out: [u8]) -> u32 {
+    let n = json.len()
+    if n <= out.len() {
+        for i in 0..n { out[i] = json.byte(i) }
+    }
+    n.to_u32()
+}
+
+/// Starts a session from a JSON command and returns its handle, or 0.
+@export("session_begin")
+pub fn session_begin(json: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(json) catch { std.Malformed { .. } => return 0 }
+    let c = std.json.decode<Cmd>(text) catch { std.json.Bad { .. } => return 0 }
+    let s = begin(c) catch { Refused { .. } => return 0 }
+    std.hot.box_new(move s)
+}
+
+/// Opens a saved session and returns its handle, or 0.
+@export("session_load")
+pub fn session_load(json: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(json) catch { std.Malformed { .. } => return 0 }
+    let s = std.json.decode<State>(text) catch { std.json.Bad { .. } => return 0 }
+    std.hot.box_new(move s)
+}
+
+@export("session_close")
+pub fn session_close(h: u64) -> bool { std.hot.try_box_drop<State>(h) }
+
+/// Applies one JSON command. 1 means applied, 0 means the rules refused it.
+@export("session_apply")
+pub fn session_apply(h: u64, json: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(json) catch { std.Malformed { .. } => return 0 }
+    let c = std.json.decode<Cmd>(text) catch { std.json.Bad { .. } => return 0 }
+    let done = std.hot.try_with_box_mut<State, bool>(h) { mut s => (try apply(mut s, c)).is_ok() }
+    if done ?? false { 1 } else { 0 }
+}
+
+/// How many seats have ever been taken. The newest seat has this number.
+@export("session_seats")
+pub fn session_seats(h: u64) -> u32 {
+    let n = std.hot.try_with_box<State, u64>(h) { s => s.seats.len() }
+    (n ?? 0).to_u32()
+}
+
+/// These three write JSON and return its length. If the length is larger than
+/// `out`, nothing was written and the caller retries with more room.
+@export("session_view")
+pub fn session_view(h: u64, who: u32, mut out: [u8]) -> u32 {
+    let made = std.hot.try_with_box<State, str>(h) { s => std.json.encode(view(s, who.to_u64())) }
+    let .Some(json) = made else { return 0 }
+    put(json, mut out)
+}
+
+@export("session_save")
+pub fn session_save(h: u64, mut out: [u8]) -> u32 {
+    let made = std.hot.try_with_box<State, str>(h) { s => std.json.encode(s) }
+    let .Some(json) = made else { return 0 }
+    put(json, mut out)
+}
+
+/// `json` is a list of locks.
+@export("session_mine")
+pub fn session_mine(h: u64, json: [u8], mut out: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(json) catch { std.Malformed { .. } => return 0 }
+    let locks = std.json.decode<Vec<str>>(text) catch { std.json.Bad { .. } => return 0 }
+    let made = std.hot.try_with_box<State, str>(h) { s => std.json.encode(mine(s, locks)) }
+    let .Some(found) = made else { return 0 }
+    put(found, mut out)
+}

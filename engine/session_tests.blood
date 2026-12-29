@@ -1,0 +1,155 @@
+namespace session
+
+priv fn cmd(op: str, who: u64, id: u64, n: u64, named: bool, text: str, key: str) -> Cmd {
+    Cmd { op: op.clone(), who, id, n, named, text: text.clone(), key: key.clone(), list: [] }
+}
+
+/// Six people: 1, 2 and 3 in group 0, then 4, 5 and 6 in group 1.
+priv fn room() -> State fails { Refused } {
+    let c = cmd("", 0, 0, 0, false, "Test", "")
+    c.list = ["Red", "Blue"]
+    let s = begin(c)?
+    for i in 0..6 { apply(mut s, cmd("join", 0, 0, i / 3, false, "P${i + 1}", "p${i + 1}"))? }
+    s
+}
+
+priv fn seen(s: State, who: u64, text: str) -> bool { std.json.encode(view(s, who)).contains(text) }
+
+priv fn refused(mut s: State, c: Cmd) -> bool { (try apply(mut s, c)).is_err() }
+
+test "each room reaches exactly the right people" {
+    let s = room()?
+    apply(mut s, cmd("post", 5, 0, 0, false, "to-teacher", "k0"))?
+    apply(mut s, cmd("post", 5, 0, 1, false, "to-group", "k1"))?
+    apply(mut s, cmd("post", 5, 0, 2, false, "to-all", "k2"))?
+    for who in 0..7 {
+        assert seen(s, who, "to-teacher") == (who == 0)
+        assert seen(s, who, "to-group") == (who >= 4)
+        assert seen(s, who, "to-all")
+    }
+    assert mine(s, ["k0"]).len() == 1
+    assert mine(s, ["k1", "k2", "nope"]).is_empty()
+}
+
+test "an anonymous post leaves no trace of its author in what is saved" {
+    let s = room()?
+    let before = std.json.encode(s.seats)
+    apply(mut s, cmd("post", 5, 0, 2, false, "anon", "k0"))?
+    apply(mut s, cmd("post", 6, 0, 0, false, "anon too", "k1"))?
+    assert std.json.encode(s.seats) == before
+    assert s.posts[0].by == "" && s.posts[0].group == 0
+    apply(mut s, cmd("post", 5, 0, 2, true, "signed", "k2"))?
+    assert s.posts[2].by == "P5"
+}
+
+test "only the receipt withdraws a post" {
+    let s = room()?
+    apply(mut s, cmd("post", 5, 0, 2, false, "oops", "k0"))?
+    let id = s.posts[0].id
+    assert refused(mut s, cmd("withdraw", 6, id, 0, false, "", "wrong"))
+    assert refused(mut s, cmd("withdraw", 5, id, 0, false, "", ""))
+    assert refused(mut s, cmd("withdraw", 0, id, 0, false, "", "k0"))
+    apply(mut s, cmd("withdraw", 5, id, 0, false, "", "k0"))?
+    assert !seen(s, 1, "oops")
+}
+
+test "sending the same post twice keeps one copy" {
+    let s = room()?
+    apply(mut s, cmd("post", 5, 0, 2, false, "once", "k0"))?
+    apply(mut s, cmd("post", 5, 0, 2, false, "once", "k0"))?
+    assert s.posts.len() == 1
+}
+
+test "results stay hidden below three answers and until shared" {
+    let s = room()?
+    apply(mut s, cmd("ask", 0, 0, 0, false, "New one?", ""))?
+    let id = s.prompts[0].id
+    apply(mut s, cmd("answer", 1, id, 0, false, "alpha", ""))?
+    apply(mut s, cmd("answer", 2, id, 0, false, "second", ""))?
+    assert !seen(s, 0, "alpha")
+    assert refused(mut s, cmd("share", 0, id, 0, false, "", ""))
+    apply(mut s, cmd("answer", 3, id, 0, true, "third", ""))?
+    assert seen(s, 0, "alpha") && !seen(s, 4, "alpha")
+    assert s.prompts[0].answers[0].by == "" && s.prompts[0].answers[2].by == "P3"
+    apply(mut s, cmd("share", 0, id, 0, false, "", ""))?
+    assert seen(s, 4, "alpha")
+    assert refused(mut s, cmd("answer", 1, id, 0, false, "again", ""))
+}
+
+test "a choice answer is always anonymous" {
+    let s = room()?
+    let ask = cmd("ask", 0, 0, 0, false, "Pace?", "")
+    ask.list = ["Slow", "Fast"]
+    apply(mut s, ask)?
+    let id = s.prompts[0].id
+    apply(mut s, cmd("answer", 1, id, 1, true, "me", ""))?
+    assert s.prompts[0].answers[0].by == "" && s.prompts[0].answers[0].text == ""
+    assert refused(mut s, cmd("answer", 2, id, 2, false, "", ""))
+}
+
+test "participants cannot run instructor actions" {
+    let s = room()?
+    apply(mut s, cmd("ask", 0, 0, 0, false, "Q?", ""))?
+    apply(mut s, cmd("post", 5, 0, 2, false, "x", "k0"))?
+    for op in ["ask", "close", "share", "reply", "remove", "stage", "end"] {
+        for id in 1..3 { assert refused(mut s, cmd(op, 1, id, 0, false, "x", "")) }
+    }
+}
+
+test "the instructor cannot act inside a group room" {
+    let s = room()?
+    apply(mut s, cmd("post", 5, 0, 1, false, "group only", "k0"))?
+    let id = s.posts[0].id
+    assert refused(mut s, cmd("reply", 0, id, 0, false, "hi", ""))
+    assert refused(mut s, cmd("remove", 0, id, 0, false, "", ""))
+    assert view(s, 0).group_posts == 1 && view(s, 1).group_posts == 0
+}
+
+test "votes toggle and need sight of the post" {
+    let s = room()?
+    apply(mut s, cmd("post", 5, 0, 1, false, "v", "k0"))?
+    let id = s.posts[0].id
+    assert refused(mut s, cmd("vote", 1, id, 0, false, "", ""))
+    apply(mut s, cmd("vote", 6, id, 0, false, "", ""))?
+    assert s.posts[0].votes == 1
+    apply(mut s, cmd("vote", 6, id, 0, false, "", ""))?
+    assert s.posts[0].votes == 0
+}
+
+test "names are unique and groups must exist" {
+    let s = room()?
+    assert refused(mut s, cmd("join", 0, 0, 0, false, "p1", "p1"))
+    assert refused(mut s, cmd("join", 0, 0, 0, false, "Instructor", "instructor"))
+    assert refused(mut s, cmd("join", 0, 0, 2, false, "New", "new"))
+}
+
+test "leaving removes the name everywhere and closes the seat" {
+    let s = room()?
+    apply(mut s, cmd("ask", 0, 0, 0, false, "Q?", ""))?
+    apply(mut s, cmd("answer", 5, 1, 0, true, "kept words", ""))?
+    apply(mut s, cmd("post", 5, 0, 2, true, "signed", "k0"))?
+    apply(mut s, cmd("leave", 5, 0, 0, false, "", ""))?
+    let saved = std.json.encode(s)
+    assert !saved.contains("P5") && !saved.contains("p5") && !saved.contains("signed")
+    assert view(s, 0).people == 5
+    assert refused(mut s, cmd("post", 5, 0, 2, false, "ghost", "k1"))
+    assert !can_see(s, Post { id: 9, by: "", lock: "", room: 2, group: 0, stage: 0, text: "", votes: 0, reply: "" }, 5)
+}
+
+test "an ended session accepts nothing new but still allows withdrawing" {
+    let s = room()?
+    apply(mut s, cmd("post", 5, 0, 2, false, "x", "k0"))?
+    apply(mut s, cmd("end", 0, 0, 0, false, "", ""))?
+    assert refused(mut s, cmd("post", 5, 0, 2, false, "y", "k1"))
+    assert refused(mut s, cmd("join", 0, 0, 0, false, "Late", "late"))
+    assert refused(mut s, cmd("ask", 0, 0, 0, false, "Q?", ""))
+    apply(mut s, cmd("withdraw", 5, 1, 0, false, "", "k0"))?
+}
+
+test "a saved session loads back unchanged" {
+    let s = room()?
+    apply(mut s, cmd("post", 5, 0, 2, false, "Привет \"quoted\" 👋", "k0"))?
+    let saved = std.json.encode(s)
+    let back = std.json.decode<State>(saved)?
+    assert std.json.encode(back) == saved
+}

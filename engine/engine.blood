@@ -1,0 +1,203 @@
+namespace session
+
+@derive(Copy)
+pub struct Refused {}
+
+priv fn need(ok: bool) fails { Refused } {
+    if !ok { fail Refused {} }
+}
+
+priv fn seat_of(s: State, who: u64) -> u64 fails { Refused } {
+    if who == 0 || who > s.seats.len() { fail Refused {} }
+    if s.seats[who - 1].gone { fail Refused {} }
+    who - 1
+}
+
+priv fn post_at(s: State, id: u64) -> u64 fails { Refused } {
+    for i in 0..s.posts.len() {
+        if s.posts[i].id == id { return i }
+    }
+    fail Refused {}
+}
+
+priv fn prompt_at(s: State, id: u64) -> u64 fails { Refused } {
+    for i in 0..s.prompts.len() {
+        if s.prompts[i].id == id { return i }
+    }
+    fail Refused {}
+}
+
+priv fn without(xs: Vec<u64>, id: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for x in xs {
+        if x != id { out.push(x) }
+    }
+    out
+}
+
+priv fn remove_post(mut s: State, id: u64) {
+    let kept: Vec<Post> = []
+    for p in s.posts {
+        if p.id != id { kept.push(p.clone()) }
+    }
+    s.posts = move kept
+}
+
+/// The single rule for who can read a shared item. The author of a post to the
+/// instructor reads it back through `mine`, by showing its lock.
+pub fn can_see(s: State, p: Post, who: u64) -> bool {
+    if who == 0 { return p.room == TO_INSTRUCTOR || p.room == TO_ALL }
+    if who > s.seats.len() || s.seats[who - 1].gone { return false }
+    p.room == TO_ALL || (p.room == TO_GROUP && s.seats[who - 1].group == p.group)
+}
+
+pub fn suggested(stage: u64) -> (str, Vec<str>) {
+    let feel: Vec<str> = ["Lost", "Shaky", "Following", "Could teach it"]
+    let none: Vec<str> = []
+    match stage {
+        0 => ("What do you most want to leave with today?", move none)
+        1 => ("How is the pace so far?", ["Too slow", "About right", "Too fast"])
+        2 => ("How well are you following so far?", move feel)
+        3 => ("What should we go over again as a whole room?", move none)
+        _ => ("What will you do differently after today?", move none)
+    }
+}
+
+/// Starts an empty session. `text` is the title and `list` the group names.
+pub fn begin(c: Cmd) -> State fails { Refused } {
+    let title = c.text.trim()
+    need(!title.is_empty() && title.len() <= MAX_TEXT && c.list.len() <= MAX_GROUPS)?
+    for g in c.list { need(!g.is_empty() && g.len() <= MAX_NAME)? }
+    State {
+        title: move title, groups: c.list.clone(), stage: 0, ended: false, next: 1, direct_rev: 0
+        seats: [], posts: [], prompts: []
+    }
+}
+
+pub fn apply(mut s: State, c: Cmd) fails { Refused } {
+    let text = c.text.trim()
+    need(text.len() <= MAX_TEXT && c.key.len() <= MAX_NAME)?
+    if s.ended {
+        need(c.op == "withdraw" || c.op == "leave" || c.op == "reply" || c.op == "share" || c.op == "remove")?
+    }
+    match c.op {
+        "join" => {
+            need(!text.is_empty() && text.len() <= MAX_NAME && !c.key.is_empty())?
+            need(s.seats.len() < MAX_SEATS && c.key != "instructor")?
+            need(c.n < s.groups.len() || (s.groups.is_empty() && c.n == 0))?
+            for p in s.seats { need(p.gone || p.fold != c.key)? }
+            s.seats.push(Seat { name: move text, fold: c.key.clone(), group: c.n, gone: false, votes: [], answered: [] })
+        }
+        "leave" => {
+            let i = seat_of(s, c.who)?
+            let name = s.seats[i].name.clone()
+            let kept: Vec<Post> = []
+            for p in s.posts {
+                if p.by != name { kept.push(p.clone()) }
+            }
+            s.posts = move kept
+            for k in 0..s.prompts.len() {
+                for a in 0..s.prompts[k].answers.len() {
+                    if s.prompts[k].answers[a].by == name { s.prompts[k].answers[a].by = "" }
+                }
+            }
+            s.seats[i].name = ""
+            s.seats[i].fold = ""
+            s.seats[i].gone = true
+        }
+        "post" => {
+            let i = seat_of(s, c.who)?
+            need(!text.is_empty() && !c.key.is_empty() && c.n <= TO_ALL)?
+            need(c.n != TO_GROUP || !s.groups.is_empty())?
+            // A phone that lost its connection sends the same post again.
+            for p in s.posts {
+                if p.lock == c.key { return }
+            }
+            need(s.posts.len() < MAX_POSTS)?
+            let by = if c.named { s.seats[i].name.clone() } else { "" }
+            let id = s.next
+            s.next += 1
+            s.posts.push(Post {
+                id, by: move by, lock: c.key.clone(), room: c.n
+                // Only a group post needs to say which group it came from.
+                group: if c.n == TO_GROUP { s.seats[i].group } else { 0 }
+                stage: s.stage, text: move text, votes: 0, reply: ""
+            })
+        }
+        "withdraw" => {
+            seat_of(s, c.who)?
+            let k = post_at(s, c.id)?
+            need(!c.key.is_empty() && s.posts[k].lock == c.key)?
+            remove_post(mut s, c.id)
+        }
+        "vote" => {
+            let i = seat_of(s, c.who)?
+            let k = post_at(s, c.id)?
+            need(can_see(s, s.posts[k], c.who))?
+            if s.seats[i].votes.contains(c.id) {
+                s.seats[i].votes = without(s.seats[i].votes, c.id)
+                s.posts[k].votes -= 1
+            } else {
+                s.seats[i].votes.push(c.id)
+                s.posts[k].votes += 1
+            }
+        }
+        "answer" => {
+            let i = seat_of(s, c.who)?
+            let k = prompt_at(s, c.id)?
+            let n = s.prompts[k].options.len()
+            need(s.prompts[k].open && !s.seats[i].answered.contains(c.id))?
+            if n > 0 { need(c.n < n)? } else { need(!text.is_empty())? }
+            s.seats[i].answered.push(c.id)
+            if n > 0 {
+                s.prompts[k].answers.push(Answer { choice: c.n, text: "", by: "" })
+            } else {
+                let by = if c.named { s.seats[i].name.clone() } else { "" }
+                s.prompts[k].answers.push(Answer { choice: 0, text: move text, by: move by })
+            }
+        }
+        "ask" => {
+            need(c.who == 0 && !text.is_empty() && c.list.len() != 1)?
+            need(c.list.len() <= MAX_OPTIONS && s.prompts.len() < MAX_PROMPTS)?
+            for o in c.list { need(!o.is_empty() && o.len() <= MAX_TEXT)? }
+            for i in 0..s.prompts.len() { s.prompts[i].open = false }
+            s.prompts.push(Prompt { id: s.next, question: move text, options: c.list.clone(), open: true, shared: false, answers: [] })
+            s.next += 1
+        }
+        "close" => {
+            need(c.who == 0)?
+            let k = prompt_at(s, c.id)?
+            s.prompts[k].open = false
+        }
+        "share" => {
+            need(c.who == 0)?
+            let k = prompt_at(s, c.id)?
+            need(s.prompts[k].answers.len() >= MIN_SHOWN)?
+            s.prompts[k].shared = !s.prompts[k].shared
+        }
+        "reply" => {
+            need(c.who == 0)?
+            let k = post_at(s, c.id)?
+            need(can_see(s, s.posts[k], 0))?
+            if s.posts[k].room == TO_INSTRUCTOR { s.direct_rev += 1 }
+            s.posts[k].reply = move text
+        }
+        "remove" => {
+            need(c.who == 0)?
+            let k = post_at(s, c.id)?
+            need(can_see(s, s.posts[k], 0))?
+            if s.posts[k].room == TO_INSTRUCTOR { s.direct_rev += 1 }
+            remove_post(mut s, c.id)
+        }
+        "stage" => {
+            need(c.who == 0 && c.n <= LAST_STAGE)?
+            s.stage = c.n
+        }
+        "end" => {
+            need(c.who == 0)?
+            s.ended = true
+            for i in 0..s.prompts.len() { s.prompts[i].open = false }
+        }
+        _ => { fail Refused {} }
+    }
+}
