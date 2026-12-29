@@ -1,5 +1,6 @@
 // The page. It shows what the server sends and keeps private notes on this device.
 import qrcode from '/vendor/qrcode.mjs';
+import { lessons } from '/lessons.js';
 
 const $ = i => document.getElementById(i), esc = t => String(t).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const STEPS = [
@@ -27,7 +28,7 @@ function save() {
 }
 const fresh = x => ({ role: 'part', token: '', title: '', stage: 0, at: Date.now(), notes: [], next: 1, receipts: {}, direct: [], d: {}, ...x });
 // Things that only matter while the page is open.
-let ui = { dest: -1, named: false, copy: true, tab: 'notes', room: -1, filter: 'open', find: '', edit: 0, rep: 0, confirm: '' };
+let ui = { dest: -1, named: false, copy: true, tab: 'notes', room: -1, filter: 'open', find: '', edit: 0, rep: 0, confirm: '', lead: 'live' };
 let v = null, gone = false, seenRev = -1;
 
 // ---- Talking to the server --------------------------------------------------
@@ -54,7 +55,8 @@ function connect() {
       wait = 500; status(''); v = m.view; st.title = v.title; st.stage = v.stage;
       if (v.direct_rev !== seenRev) { seenRev = v.direct_rev; askMine(); }
       draw(); save();
-    } else if (m.mine) { st.direct = m.mine; draw(); save(); }
+    } else if (LS.take(m)) { draw(); save(); }
+    else if (m.mine) { st.direct = m.mine; draw(); save(); }
     else if (calls.has(m.re)) { calls.get(m.re)(m); calls.delete(m.re); }
   };
   mine.onclose = async e => {
@@ -155,6 +157,7 @@ function drawPart(force) {
   $('p-ask').hidden = !last;
   const state = last && [last.id, last.open, last.answered].join();
   put('p-ask', a, force || $('p-ask').state !== state); $('p-ask').state = state;
+  LS.drawPart(force);
   // Composer. Once a session has ended, only private notes can be added.
   if (!live) ui.dest = -1;
   const rooms = !live ? [] : grouped ? [-1, 0, 1, 2] : [-1, 0, 2];
@@ -191,9 +194,11 @@ function drawPart(force) {
 
 function drawLead(force) {
   $('l-code').textContent = code;
-  document.querySelector('.lead .cols').hidden = !v; $('show-join').hidden = !v || v.ended; $('next').hidden = !v || v.ended || v.stage === 4;
+  document.querySelector('.lead .cols').hidden = !v || ui.lead !== 'live'; $('l-lessons').hidden = !v || ui.lead !== 'lessons'; $('ltabs').hidden = !v; $('show-join').hidden = !v || v.ended; $('next').hidden = !v || v.ended || v.stage === 4;
   if (!v) { $('l-people').textContent = gone ? 'Deleted from the server.' : ''; return; }
   const S = v.stage, live = v.prompts.at(-1);
+  put('ltabs', [['live', 'Live'], ['lessons', 'Lessons']].map(t => btn('lead', t[0], t[1], '', `role="tab" aria-selected="${ui.lead === t[0]}"`)).join(''));
+  LS.drawLead(force);
   $('l-people').textContent = n(v.people, 'person', 'people') + ' joined' + (v.groups.length ? ': ' + v.groups.map(g => `${g.name} ${g.people}`).join(', ') : '');
   $('next').textContent = S < 4 ? 'Move to ' + STEPS[S + 1][0] : '';
   let r = '<h3>No question asked yet</h3>';
@@ -221,7 +226,21 @@ function note(text) { const x = { id: st.next++, stage: st.stage, text: text.tri
 const noteFile = () => `${st.title}\n\n` + st.notes.map(x => `${STEPS[x.stage][0]}\n${x.text}`).join('\n\n') + '\n';
 const fillAsk = (q, o) => { $('q').value = st.d.q = q; $('o').value = st.d.o = o; };
 const suggest = () => fillAsk(v.suggest, v.suggest_options.join('\n'));
+/** Sends one post and keeps its receipt. Resolves to whether it went through. */
+async function share(text, dest, named) {
+  // The same receipt is used until the server confirms, so a retry can't post twice.
+  const what = JSON.stringify([dest, named, text]);
+  if (st.d.pending?.what !== what) st.d.pending = { what, receipt: random() };
+  const { receipt } = st.d.pending, lock = await sha(receipt);
+  st.receipts[lock] = receipt; save();
+  if (!fail(await act({ op: 'post', n: dest, named, text, receipt }), 'That could not be sent.')) return false;
+  delete st.d.pending;
+  if (dest === 0) askMine();
+  return true;
+}
+const LS = lessons({ $, esc, btn, sure, put, results, n, act, fail, toast, note, share, save, draw, now: () => ({ st, v }) });
 const A = {
+  ...LS.actions, lead: i => ui.lead = i,
   dest: i => ui.dest = +i, named: i => ui.named = i === '1', tab: i => { ui.tab = i; ui.edit = 0; }, room: i => ui.room = +i, filter: i => { ui.filter = i; ui.rep = 0; },
   answer: async i => fail(await act({ op: 'answer', id: v.prompts.at(-1).id, n: +i })),
   write: async i => { const t = $('ans').value; if (!t.trim()) return $('ans').focus(); if (fail(await act({ op: 'answer', id: +i, text: t, named: $('sign')?.checked }))) { delete st.d.ans; delete st.d.sign; } },
@@ -248,6 +267,7 @@ const A = {
       if (p && fail(await act({ op: 'withdraw', id: p.id, receipt: st.receipts[p.lock] }))) { delete st.receipts[p.lock]; st.direct = st.direct.filter(x => x !== p); toast('Withdrawn for everyone.'); }
     }
     if (what === 'remove') fail(await act({ op: 'remove', id: +i }));
+    if (what === 'dellesson') await LS.remove(i);
     if (what === 'end') fail(await act({ op: 'end' }));
     if (what === 'delete') { ws?.readyState === 1 ? ws.send(JSON.stringify({ op: 'delete' })) : toast(ERR.offline); }
     if (what === 'forget') { localStorage.removeItem(PREFIX + code); st = null; home(); }
@@ -276,7 +296,7 @@ document.addEventListener('input', e => {
   if (t.id === 'find') { ui.find = t.value; return draw(); }
   if (t.id === 'copy') ui.copy = t.checked;
   else if (t.id === 'sign') st.d.sign = t.checked;
-  else if (['draft', 'ans', 'edit', 'rep', 'q', 'o'].includes(t.id)) st.d[t.id] = t.value;
+  else if (['draft', 'ans', 'edit', 'rep', 'q', 'o', 'think'].includes(t.id)) st.d[t.id] = t.value;
   save();
 });
 // Another tab on the same session may add a note or a receipt.
@@ -289,17 +309,11 @@ $('compose').onsubmit = async e => {
   const { dest, named, copy } = ui;
   if (dest < 0) { note(t); ui.tab = 'notes'; ui.find = ''; toast('Saved on this device.'); }
   else {
-    // The same receipt is used until the server confirms, so a retry can't post twice.
-    const what = JSON.stringify([dest, named, t]);
-    if (st.d.pending?.what !== what) st.d.pending = { what, receipt: random() };
-    const { receipt } = st.d.pending, lock = await sha(receipt);
-    st.receipts[lock] = receipt; save();
     $('send').disabled = true;
-    const r = await act({ op: 'post', n: dest, named, text: t, receipt });
+    const ok = await share(t, dest, named);
     $('send').disabled = false;
-    if (!fail(r, 'That could not be sent.')) return;
-    delete st.d.pending; if (copy) note(t);
-    if (dest === 0) askMine();
+    if (!ok) return;
+    if (copy) note(t);
     ui.tab = 'shared'; ui.room = -1; toast(named ? 'Sent with your name.' : 'Sent anonymously.');
   }
   $('draft').value = ''; delete st.d.draft; ui.copy = true; save(); draw(true);
@@ -324,9 +338,9 @@ function home(prefill = '') {
   $('mine').innerHTML = rows.map(([c, s]) => `<li><div><b>${esc(s.title)}</b><br><small>${c}, ${s.role === 'lead' ? 'you run this' : n(s.notes.length, 'note')}</small></div>${btn('open', c, 'Open')}</li>`).join('');
 }
 function enter(c, first) {
-  code = c; st = fresh(first ?? load(c)); v = null; gone = false; seenRev = -1; wait = 500;
+  code = c; st = fresh(first ?? load(c)); v = null; gone = false; seenRev = -1; wait = 500; LS.reset();
   if (first) save();
-  ui = { ...ui, dest: -1, named: false, tab: 'notes', find: '', edit: 0, rep: 0 };
+  ui = { ...ui, dest: -1, named: false, tab: 'notes', find: '', edit: 0, rep: 0, lead: 'live' };
   history.replaceState(null, '', '/#' + c);
   $('draft').value = st.d.draft ?? ''; $('q').value = st.d.q ?? ''; $('o').value = st.d.o ?? '';
   draw(true); scrollTo(0, 0);

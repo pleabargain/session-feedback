@@ -55,6 +55,7 @@
   <div class="cols">
    <div class="col">
     <div class="card" id="p-ask"></div>
+    <div class="card" id="p-lessons" hidden></div>
     <form class="card" id="compose">
      <div><label class="f" for="draft">Write a note, a question or something you learned</label><textarea id="draft" rows="3" maxlength="600"></textarea></div>
      <div id="dest-row"><p class="f" id="dl">Who is it for?</p><div class="dest" id="dest" role="group" aria-labelledby="dl"></div></div>
@@ -73,6 +74,8 @@
 
  <main class="pane blue lead" aria-label="Instructor">
   <div class="top"><div><p>Join code</p><p class="bigcode" id="l-code"></p><p id="l-people"></p></div><div class="row"><button id="show-join" class="hi">Show join screen</button><button id="next" class="hi"></button></div></div>
+  <div class="two" id="ltabs" role="tablist"></div>
+  <div class="card" id="l-lessons" hidden></div>
   <div class="cols">
    <div class="col">
     <div class="card" id="l-live"></div>
@@ -100,6 +103,7 @@
   <h3>Your notes</h3><p>Notes marked “Only me” are saved in this browser and are never sent anywhere. If you clear the browser or lose the phone, they are gone, so download a copy at the end.</p>
   <h3>Anonymous posts and answers</h3><p>They are saved without your name or anything that points to you. Your phone keeps a random receipt, and only that receipt can withdraw the post. People may still guess from what you write, above all in a small group.</p>
   <p>The server records that you answered a question or tapped “me too”, so nobody counts twice. It does not record which answer was yours.</p>
+  <h3>Lesson quizzes</h3><p>Your first answer counts towards the class total. The instructor sees the totals, not which answer was yours.</p>
   <h3>Results</h3><p>The instructor sees results after three answers, so nobody can single out the first person to respond.</p>
   <h3>Deletion</h3><p id="g-keep"></p>
  </div></dialog>

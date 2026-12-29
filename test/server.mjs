@@ -25,14 +25,14 @@ export async function call(url, path, body) {
   return { status: r.status, ...(await r.json()) };
 }
 export class Client {
-  view = null; mine = null; views = 0; closed = null; re = 0; calls = new Map(); wants = [];
+  view = null; mine = null; course = null; results = null; views = 0; closed = null; re = 0; calls = new Map(); wants = [];
   constructor(url, code, token) {
     this.ws = new WebSocket(`${url.replace('http', 'ws')}/api/s/${code}/live`);
     this.ws.onopen = () => this.ws.send(JSON.stringify({ hello: token }));
     this.ws.onclose = e => { this.closed = e.code; this.check(); };
     this.ws.onmessage = e => {
       this.last = e.data; const m = JSON.parse(e.data);
-      if (m.view) { this.view = m.view; this.views++; } else if (m.mine) this.mine = m.mine; else { this.calls.get(m.re)(m); this.calls.delete(m.re); }
+      if (m.view) { this.view = m.view; this.views++; } else if (m.course || m.results) { this.course = m.course ?? this.course; this.results = m.results ?? this.results; } else if (m.mine) this.mine = m.mine; else { this.calls.get(m.re)(m); this.calls.delete(m.re); }
       this.check();
     };
   }

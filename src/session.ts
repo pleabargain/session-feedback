@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Engine, cmd, type Cmd } from './engine';
+import { STARTER, clean, type Course, type Lesson } from './lessons';
 import { hash, token } from './util';
 
 const HOST_OPS = new Set(['ask', 'close', 'share', 'reply', 'remove', 'stage', 'end']);
@@ -7,6 +8,10 @@ const SEAT_OPS = new Set(['post', 'withdraw', 'vote', 'answer', 'leave']);
 /** Kept well under the largest row Durable Object storage accepts. */
 const MAX_STATE = 1_800_000;
 const NOT_JOINED = -1;
+/** Quiz totals stay hidden from the instructor below this, like other answers. */
+const MIN_SHOWN = 3;
+/** The object that keeps the lessons new sessions start with. Not a valid join code. */
+const LIBRARY = 'library';
 
 /** One live session. Only this object can read or change its data. */
 export class Session extends DurableObject<Env> {
@@ -15,6 +20,8 @@ export class Session extends DurableObject<Env> {
   /** Actions per person in the current minute. In memory only, never stored. */
   private recent = new Map<number, number>();
   private minute = 0;
+  private course?: Course;
+  private resultsTimer?: ReturnType<typeof setTimeout>;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -86,11 +93,105 @@ export class Session extends DurableObject<Env> {
   async alarm() { await this.erase(); }
   private async erase() {
     if (this.timer) clearTimeout(this.timer);
-    this.timer = undefined;
+    if (this.resultsTimer) clearTimeout(this.resultsTimer);
+    this.timer = this.resultsTimer = undefined;
     this.engine = undefined;
+    this.course = undefined;
     for (const ws of this.ctx.getWebSockets()) ws.close(4004, 'deleted');
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+  }
+
+  // Lessons. `done` says who has answered a quiz question and `tally` how often
+  // each choice was picked. Nothing connects the two.
+  private tables() {
+    const sql = this.ctx.storage.sql;
+    sql.exec('CREATE TABLE IF NOT EXISTS course (json TEXT NOT NULL)');
+    sql.exec('CREATE TABLE IF NOT EXISTS done (who INTEGER, item TEXT, PRIMARY KEY (who, item)) WITHOUT ROWID');
+    sql.exec('CREATE TABLE IF NOT EXISTS tally (item TEXT, choice INTEGER, n INTEGER NOT NULL, PRIMARY KEY (item, choice)) WITHOUT ROWID');
+  }
+  private stored(): Course | undefined {
+    this.tables();
+    const row = this.ctx.storage.sql.exec<{ json: string }>('SELECT json FROM course').toArray()[0];
+    return row && JSON.parse(row.json);
+  }
+  private store(c: Course) {
+    this.tables();
+    this.ctx.storage.sql.exec('DELETE FROM course');
+    this.ctx.storage.sql.exec('INSERT INTO course VALUES (?)', JSON.stringify(c));
+    this.course = c;
+  }
+  /** Called on the library object only. */
+  readLibrary(): Lesson[] { return this.stored()?.lessons ?? STARTER; }
+  writeLibrary(lessons: Lesson[]) { this.store({ version: 1, lessons }); }
+
+  /** This session's own copy, taken from the library the first time it is needed. */
+  private async lessons(): Promise<Course | undefined> {
+    if (this.course) return this.course;
+    if (!this.exists()) return;
+    const own = this.stored();
+    if (own) return this.course = own;
+    const lessons = await this.env.SESSIONS.getByName(LIBRARY).readLibrary();
+    // Someone else may have loaded it, or deleted the session, while we waited.
+    if (!this.course && this.exists()) this.store({ version: 1, lessons });
+    return this.course;
+  }
+  private async sendCourse(ws: WebSocket, who: number) {
+    const c = await this.lessons();
+    if (!c) return;
+    if (!who) return ws.send(JSON.stringify({ course: c, results: this.results(c) }));
+    const done = new Set(this.ctx.storage.sql.exec<{ item: string }>('SELECT item FROM done WHERE who = ?', who).toArray().map(r => r.item));
+    // Right answers are left out until this person has answered.
+    const lessons = c.lessons.map(l => ({ ...l, quiz: l.quiz.map(q => done.has(q.id) ? q : { id: q.id, q: q.q, options: q.options }) }));
+    ws.send(JSON.stringify({ course: { version: c.version, lessons } }));
+  }
+  private results(c: Course) {
+    const sql = this.ctx.storage.sql, tally = new Map<string, number[]>(), by = new Map<string, Set<number>>();
+    for (const r of sql.exec<{ item: string; choice: number; n: number }>('SELECT item, choice, n FROM tally')) {
+      const t = tally.get(r.item) ?? []; t[r.choice] = r.n; tally.set(r.item, t);
+    }
+    for (const r of sql.exec<{ item: string; who: number }>('SELECT item, who FROM done')) by.set(r.item, (by.get(r.item) ?? new Set()).add(r.who));
+    const quiz: Record<string, { count: number; tally?: number[] }> = {}, finished: Record<string, number> = {};
+    for (const l of c.lessons) {
+      for (const q of l.quiz) {
+        const t = q.options.map((_, i) => tally.get(q.id)?.[i] ?? 0), count = t.reduce((a, b) => a + b, 0);
+        quiz[q.id] = count >= MIN_SHOWN ? { count, tally: t } : { count };
+      }
+      const [first, ...rest] = l.quiz.map(q => by.get(q.id) ?? new Set<number>());
+      finished[l.id] = first ? [...first].filter(w => rest.every(s => s.has(w))).length : 0;
+    }
+    return { quiz, finished };
+  }
+  private answerQuiz(c: Course, who: number, id: string, n: number) {
+    const q = c.lessons.flatMap(l => l.quiz).find(q => q.id === id);
+    if (!q || n >= q.options.length) return null;
+    const sql = this.ctx.storage.sql;
+    // Only a first answer counts. Asking again just shows the right one.
+    if (!sql.exec('SELECT 1 FROM done WHERE who = ? AND item = ?', who, id).toArray().length) {
+      sql.exec('INSERT INTO done VALUES (?, ?)', who, id);
+      sql.exec('INSERT INTO tally VALUES (?, ?, 1) ON CONFLICT DO UPDATE SET n = n + 1', id, n);
+      this.resultsTimer ??= setTimeout(() => {
+        this.resultsTimer = undefined;
+        if (!this.course || !this.exists()) return;
+        const news = JSON.stringify({ results: this.results(this.course) });
+        for (const ws of this.ctx.getWebSockets()) if (ws.deserializeAttachment() === 0) try { ws.send(news); } catch { /* Just disconnected. */ }
+      }, 300);
+    }
+    return { right: q.right, why: q.why };
+  }
+  private async editCourse(old: Course, lessons: Lesson[], keep: boolean) {
+    // A question whose choices changed starts again, because its totals no longer fit.
+    const same = new Map(lessons.flatMap(l => l.quiz).map(q => [q.id, JSON.stringify([q.options, q.right])]));
+    for (const q of old.lessons.flatMap(l => l.quiz)) if (same.get(q.id) !== JSON.stringify([q.options, q.right])) {
+      this.ctx.storage.sql.exec('DELETE FROM done WHERE item = ?', q.id);
+      this.ctx.storage.sql.exec('DELETE FROM tally WHERE item = ?', q.id);
+    }
+    this.store({ version: old.version + 1, lessons });
+    if (keep) await this.env.SESSIONS.getByName(LIBRARY).writeLibrary(lessons);
+    for (const ws of this.ctx.getWebSockets()) {
+      const who = ws.deserializeAttachment() as number;
+      if (who !== NOT_JOINED) try { await this.sendCourse(ws, who); } catch { /* Just disconnected. */ }
+    }
   }
 
   // Live connections
@@ -113,7 +214,7 @@ export class Session extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
     let m: Record<string, unknown>;
     try {
-      if (typeof raw !== 'string' || raw.length > 40_000) throw 0;
+      if (typeof raw !== 'string' || raw.length > (ws.deserializeAttachment() === 0 ? 400_000 : 40_000)) throw 0;
       m = JSON.parse(raw);
       if (!m || typeof m !== 'object') throw 0;
     } catch { return ws.close(4000, 'bad message'); }
@@ -126,9 +227,9 @@ export class Session extends DurableObject<Env> {
       if (seat === undefined) return ws.close(4001, 'not joined');
       ws.serializeAttachment(seat);
       ws.send(`{"view":${this.open()!.view(seat)}}`);
-      return;
+      return this.sendCourse(ws, seat);
     }
-    const answer = (ok: boolean, error?: string) => ws.send(JSON.stringify({ re: m.re, ok, error }));
+    const answer = (ok: boolean, error?: string, more?: object) => ws.send(JSON.stringify({ re: m.re, ok, error, ...more }));
     if (!this.allowed(who, who ? 60 : 240)) return answer(false, 'busy');
     if (!this.open()) return ws.close(4004, 'deleted');
 
@@ -138,6 +239,18 @@ export class Session extends DurableObject<Env> {
       return ws.send(`{"mine":${this.open()!.mine(locks)}}`);
     }
     if (m.op === 'delete' && !who) return this.erase();
+    if (m.op === 'quiz' && who) {
+      const c = await this.lessons();
+      const r = c && typeof m.id === 'string' && Number.isInteger(m.n) && (m.n as number) >= 0 && this.answerQuiz(c, who, m.id, m.n as number);
+      return r ? answer(true, undefined, r) : answer(false, 'refused');
+    }
+    if (m.op === 'course' && !who) {
+      const old = await this.lessons(), lessons = clean(m.lessons);
+      if (!old || !lessons || JSON.stringify(lessons).length > 300_000) return answer(false, 'refused');
+      if (m.base !== old.version) return answer(false, 'stale');
+      await this.editCourse(old, lessons, m.keep === true);
+      return answer(true);
+    }
 
     const op = String(m.op);
     if (!(who ? SEAT_OPS : HOST_OPS).has(op)) return answer(false, 'refused');
@@ -151,6 +264,8 @@ export class Session extends DurableObject<Env> {
     answer(ok, ok ? undefined : 'refused');
     if (ok && op === 'leave') {
       this.ctx.storage.sql.exec('DELETE FROM door WHERE who = ?', who);
+      this.tables();
+      this.ctx.storage.sql.exec('DELETE FROM done WHERE who = ?', who);
       for (const other of this.ctx.getWebSockets()) if (other.deserializeAttachment() === who) other.close(4003, 'left');
     }
   }

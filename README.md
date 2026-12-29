@@ -23,7 +23,8 @@ Later changes to the `main` branch go live automatically.
 1. Choose **Run a session**, give it a title and, if you like, two to eight groups.
 2. Choose **Show join screen** and put it on the projector. People scan the QR code or type the six-character code.
 3. Ask questions, reply to comments and move through the five steps.
-4. Remind people to download their notes, then choose **End session**. **Delete session** erases it at once.
+4. Move to **Learn** to open the lessons. The **Lessons** tab shows the material and quiz results, and lets you edit, add, reorder or delete lessons.
+5. Remind people to download their notes, then choose **End session**. **Delete session** erases it at once.
 
 **Copy instructor link** lets you run the same session from another device. Anyone who has that link can run it, so keep it private.
 
@@ -36,10 +37,11 @@ Later changes to the `main` branch go live automatically.
 | Posts to a group | Server | That group. The instructor sees only how many there are |
 | Posts to everyone | Server | Everyone in the session |
 | Answers | Server | Instructor after three answers, and the room if shared |
+| Quiz answers | Server | Instructor, as class totals after three answers |
 
 - **Anonymous means no name is saved.** An anonymous post or answer is stored with nothing that points to its sender. The sender's phone keeps a random receipt, and the server keeps only a hash of it. That receipt is what withdraws the post.
 - **Names and sign-in tokens** are stored apart from the posts, and tokens only as hashes.
-- **The server does record** which questions each person has answered and which posts they tapped "me too" on, so nobody counts twice.
+- **The server does record** which questions and quizzes each person has answered and which posts they tapped "me too" on, so nobody counts twice.
 - **Everything is deleted** 30 days after a session starts. Change `KEEP_DAYS` in `wrangler.jsonc` to alter that.
 
 ### Limits of the anonymity
@@ -48,6 +50,12 @@ Later changes to the `main` branch go live automatically.
 - Whoever controls the Cloudflare account could change the code, or restore the storage to earlier points in time and compare them, to work out who wrote something. Cloudflare can also see network addresses. Participants are trusting that person and Cloudflare.
 - Request logs are turned off in `wrangler.jsonc`. Leave them off.
 - Private notes are lost if the browser's data is cleared. Some browsers clear it by themselves after a period without use, so people should download their notes.
+
+## Lessons
+
+Each session has its own copy of the lessons. A new installation starts with eight short lessons on profit for small business owners, from `src/lessons.ts`. When an instructor saves a change with **Use this in future sessions too** ticked, later sessions start with the edited lessons. Moving or deleting a lesson also applies to later sessions. Sessions that already have lessons keep their own copy.
+
+The lessons are general education, not tax or financial advice.
 
 ## Limits
 
