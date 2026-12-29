@@ -3,6 +3,9 @@
   "name": "session-feedback",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  // Serve the app at session-feedback.<your-subdomain>.workers.dev. Every deploy turns this on.
+  "workers_dev": true,
+  "preview_urls": false,
   "assets": { "directory": "public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
   "durable_objects": { "bindings": [{ "name": "SESSIONS", "class_name": "Session" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Session"] }],

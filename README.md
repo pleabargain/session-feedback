@@ -13,7 +13,8 @@ You need a free Cloudflare account. No command line is needed.
 1. In the [Cloudflare dashboard](https://dash.cloudflare.com), open **Workers & Pages**, choose **Create application**, then **GitHub**.
 2. Pick this repository. Keep the name `session-feedback`, because it must match `wrangler.jsonc`. Leave the other settings as they are and choose **Save and Deploy**.
 3. Open the new Worker's **Settings**, then **Variables and Secrets**. Add a **Secret** named `INSTRUCTOR_KEY` with a long password of your choice, and deploy it. Until this is set, nobody can start a session.
-4. Open the Worker's `workers.dev` address, choose **Run a session** and enter that key.
+4. On the Worker's **Overview** page, find the `workers.dev` address under **Domains and routes**. If it says **Disabled**, turn it on in the Worker's domain settings, or run the build again.
+5. Open that address, choose **Run a session** and enter the key.
 
 Later changes to the `main` branch go live automatically.
 
